@@ -21,6 +21,8 @@ jobs:
           python-version: '3.11'
 
       - name: Rodar script de conversão
+        env:
+          FEED_PASSWORD: ${{ secrets.FEED_PASSWORD }}
         run: python convert_to_atom.py
 
       - name: Commit e push do XML atualizado

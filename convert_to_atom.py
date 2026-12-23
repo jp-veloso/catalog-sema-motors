@@ -1,8 +1,11 @@
+import base64
+import os
+import sys
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.request import urlopen, Request
 
-INPUT_URL = "https://semamotors.com.br/fb-catalog.xml"
+INPUT_URL = "https://semamotors.com.br/feed/meta"
 OUTPUT_FILE = "catalog-atom.xml"
 
 ATOM_NS = "http://www.w3.org/2005/Atom"
@@ -24,17 +27,37 @@ def get_text(element, path):
     return found.text.strip()
 
 
-def convert():
-    ET.register_namespace("", ATOM_NS)
-    ET.register_namespace("g", G_NS)
+def condition_from_state(state):
+    # O catálogo de produtos exige "condition"; o feed só informa NEW, USED ou CPO
+    return "new" if state.lower() == "new" else "used"
+
+
+def fetch_feed():
+    # A senha vem do ambiente (secret FEED_PASSWORD no GitHub): o repositório é público
+    user = os.environ.get("FEED_USER") or "meta"
+    password = (os.environ.get("FEED_PASSWORD") or "").strip()
+    if not password:
+        sys.exit("Defina FEED_PASSWORD com a senha do feed (secret do repositório no GitHub).")
 
     req = Request(INPUT_URL, headers={
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "text/xml,application/xml,*/*",
     })
-    with urlopen(req) as response:
-        tree = ET.parse(response)
-    root = tree.getroot()
+    token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    # Não redirecionável: evita enviar a senha a outro endereço
+    req.add_unredirected_header("Authorization", f"Basic {token}")
+    with urlopen(req, timeout=60) as response:
+        return ET.parse(response).getroot()
+
+
+def convert():
+    ET.register_namespace("", ATOM_NS)
+    ET.register_namespace("g", G_NS)
+
+    root = fetch_feed()
+    listings = root.findall("listing")
+    if not listings:
+        sys.exit("O feed veio sem veículos; o catálogo atual foi mantido.")
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -56,7 +79,7 @@ def convert():
     feed_updated = ET.SubElement(feed, atom("updated"))
     feed_updated.text = now
 
-    for listing in root.findall("listing"):
+    for listing in listings:
         entry = ET.SubElement(feed, atom("entry"))
 
         vehicle_id = get_text(listing, "vehicle_id")
@@ -94,13 +117,15 @@ def convert():
 
         # Campos de veículo no namespace g: (exigido pelo Facebook)
         ET.SubElement(entry, g("id")).text = vehicle_id
+        ET.SubElement(entry, g("brand")).text = make
+        ET.SubElement(entry, g("condition")).text = condition_from_state(state_of_vehicle)
         ET.SubElement(entry, g("make")).text = make
         ET.SubElement(entry, g("model")).text = model
         ET.SubElement(entry, g("year")).text = year
         ET.SubElement(entry, g("price")).text = price
         ET.SubElement(entry, g("image_link")).text = image_url
-        for extra_url in image_urls[1:]:
-            ET.SubElement(entry, g("additional_image_link")).text = extra_url
+        if len(image_urls) > 1:
+            ET.SubElement(entry, g("additional_image_link")).text = ",".join(image_urls[1:])
         ET.SubElement(entry, g("link")).text = url
         ET.SubElement(entry, g("description")).text = description
         ET.SubElement(entry, g("body_style")).text = body_style
